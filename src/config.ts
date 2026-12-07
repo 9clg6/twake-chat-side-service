@@ -33,6 +33,7 @@ const configSchema = z
     LDAP_UID_ATTRIBUTE: z.string().min(1).default('uid'),
     LDAP_ORG_ATTRIBUTE: z.string().min(1).optional(),
     AMQP_URL: url(/^amqps?$/).optional(),
+    BILLING_AMQP_URL: url(/^amqps?$/).optional(),
     ASSISTANTS_URL: url(/^https?$/).optional(),
     ASSISTANTS_TOKEN_URL: url(/^https?$/).optional(),
     ASSISTANTS_CLIENT_ID: z.string().min(1).optional(),

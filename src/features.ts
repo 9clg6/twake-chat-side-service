@@ -7,7 +7,13 @@ import {
 import type postgres from 'postgres'
 import type { Logger } from 'pino'
 import { z } from 'zod'
+import { tokenOf } from './assistants.ts'
 import { databaseFailure } from './call-rooms.ts'
+import type { Directory } from './directory.ts'
+import { corsFor, type HttpServer, sendFailure } from './http.ts'
+import { type OpenId, openIdUser } from './openid.ts'
+
+export const FEATURES_PATH = '/features'
 
 /** The exchange of the Cloudery, which declares it. */
 const EXCHANGE = 'billing'
@@ -123,4 +129,45 @@ export async function consumeBilling(
     await client.close().catch(() => undefined)
     throw err
   }
+}
+
+export interface FeaturesDeps {
+  serverName: string
+  openId: Pick<OpenId, 'userOf'>
+  directory: Pick<Directory, 'entry'>
+  /** None when the Scribe is on for every user: the deployment reads no billing messages. */
+  plans: Pick<ScribePlans, 'scribeOf'> | null
+}
+
+const localpart = (userId: string) => userId.slice(1, userId.indexOf(':'))
+
+const cors = corsFor('GET', 'authorization, x-matrix-server-name')
+
+/** `GET /features`: what Twake Chat may offer to the user of an OpenID token. */
+export function registerFeatures(app: HttpServer, deps: FeaturesDeps): void {
+  app.options(FEATURES_PATH, { onSend: cors }, (_request, reply) =>
+    reply.code(204).send()
+  )
+  app.get(FEATURES_PATH, { onSend: cors }, async (request, reply) => {
+    let scribe: boolean
+    try {
+      const user = await openIdUser(
+        deps.openId,
+        deps.serverName,
+        tokenOf(request)
+      )
+      if (deps.plans) {
+        const { email } = await deps.directory.entry(localpart(user))
+        scribe = email ? await deps.plans.scribeOf(email) : false
+      } else {
+        scribe = true
+      }
+    } catch (err) {
+      return sendFailure(reply, err, {
+        refused: 'features refused',
+        fields: {}
+      })
+    }
+    return reply.send({ scribe })
+  })
 }

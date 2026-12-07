@@ -1,5 +1,6 @@
 import { DeadLetterError, type RabbitMQClient } from '@linagora/rabbitmq-client'
 import postgres from 'postgres'
+import { pino } from 'pino'
 import {
   afterAll,
   beforeAll,
@@ -9,9 +10,23 @@ import {
   it,
   vi
 } from 'vitest'
-import { billingHandler, consumeBilling, ScribePlans } from './features.ts'
+import type { DirectoryEntry } from './directory.ts'
+import {
+  billingHandler,
+  consumeBilling,
+  type FeaturesDeps,
+  registerFeatures,
+  ScribePlans
+} from './features.ts'
+import { createServer } from './http.ts'
 import { createTestDb, type TestDb } from './testing.ts'
 import { UpstreamError } from './upstream.ts'
+
+const ALICE = '@alice:example.org'
+const HEADERS = {
+  authorization: 'Bearer openid',
+  'x-matrix-server-name': 'example.org'
+}
 
 const properties = (routingKey: string) => ({
   exchange: 'billing',
@@ -170,5 +185,124 @@ describe('consumeBilling', () => {
       })
     ).rejects.toThrow('no billing exchange')
     expect(client.close).toHaveBeenCalled()
+  })
+})
+
+describe('GET /features', () => {
+  const entry = (email: string | null): DirectoryEntry => ({
+    email,
+    twakeInstance: null,
+    actorId: null,
+    org: null
+  })
+
+  function fakes() {
+    return {
+      serverName: 'example.org',
+      openId: {
+        userOf: vi.fn<(token: string) => Promise<string | null>>(() =>
+          Promise.resolve(ALICE)
+        )
+      },
+      directory: {
+        entry: vi.fn<(uid: string) => Promise<DirectoryEntry>>(() =>
+          Promise.resolve(entry('alice@acme.com'))
+        )
+      },
+      plans: {
+        scribeOf: vi.fn<(email: string) => Promise<boolean>>(() =>
+          Promise.resolve(true)
+        )
+      }
+    } satisfies FeaturesDeps
+  }
+
+  let deps = fakes()
+
+  beforeEach(() => {
+    deps = fakes()
+  })
+
+  function get(
+    overrides: Partial<FeaturesDeps> = {},
+    headers: Record<string, string> = HEADERS
+  ) {
+    const server = createServer({
+      logger: pino({ level: 'silent' }),
+      isReady: () => Promise.resolve(true)
+    })
+    registerFeatures(server, { ...deps, ...overrides })
+    return server.inject({ method: 'GET', url: '/features', headers })
+  }
+
+  it('offers the Scribe to every user when it is on for all', async () => {
+    const response = await get({ plans: null })
+
+    expect(response.statusCode).toBe(200)
+    expect(response.json()).toEqual({ scribe: true })
+    expect(response.headers['access-control-allow-origin']).toBe('*')
+    expect(deps.directory.entry).not.toHaveBeenCalled()
+  })
+
+  it('reads the plan of the email of the user', async () => {
+    deps.plans.scribeOf.mockResolvedValueOnce(false)
+
+    const response = await get()
+
+    expect(response.json()).toEqual({ scribe: false })
+    expect(deps.directory.entry).toHaveBeenCalledWith('alice')
+    expect(deps.plans.scribeOf).toHaveBeenCalledWith('alice@acme.com')
+  })
+
+  it('keeps the Scribe off for a user without a single email', async () => {
+    deps.directory.entry.mockResolvedValueOnce(entry(null))
+
+    const response = await get()
+
+    expect(response.json()).toEqual({ scribe: false })
+    expect(deps.plans.scribeOf).not.toHaveBeenCalled()
+  })
+
+  it('wants an OpenID token, even when the Scribe is on for all', async () => {
+    const response = await get({ plans: null }, {})
+
+    expect(response.statusCode).toBe(401)
+    expect(response.json()).toMatchObject({ errcode: 'M_MISSING_TOKEN' })
+  })
+
+  it('serves the users of its homeserver only', async () => {
+    const response = await get(
+      {},
+      { ...HEADERS, 'x-matrix-server-name': 'other.org' }
+    )
+
+    expect(response.statusCode).toBe(403)
+    expect(deps.openId.userOf).not.toHaveBeenCalled()
+  })
+
+  it('answers a bad gateway when the directory fails', async () => {
+    deps.directory.entry.mockRejectedValueOnce(
+      new UpstreamError('directory', 'down')
+    )
+
+    const response = await get()
+
+    expect(response.statusCode).toBe(502)
+  })
+
+  it('lets the browsers of any origin ask first', async () => {
+    const server = createServer({
+      logger: pino({ level: 'silent' }),
+      isReady: () => Promise.resolve(true)
+    })
+    registerFeatures(server, deps)
+
+    const response = await server.inject({
+      method: 'OPTIONS',
+      url: '/features'
+    })
+
+    expect(response.statusCode).toBe(204)
+    expect(response.headers['access-control-allow-methods']).toBe('GET')
   })
 })
