@@ -66,6 +66,8 @@ override must keep the `--import`, or Sentry gets nothing.
   the ingress is required before they are exposed.
 - `POST /analytics/events`: the product analytics of Twake Chat (see
   [Analytics](#analytics)), with the OpenID token like the routes above.
+- `GET /features`: whether Twake Chat offers the Scribe to the user (see
+  [Scribe](#scribe)), with the OpenID token like the routes above.
 - Liveness: `GET /health/live`.
 - Readiness: `GET /health/ready`, 503 while Postgres does not answer within
   2 seconds.
@@ -98,6 +100,9 @@ All required unless a default is given.
 - `AMQP_URL` (optional, secret): the RabbitMQ of twake-user-activity, for
   example `amqp://user:secret@rabbitmq:5672`. Without it, the analytics route
   answers 202 and publishes nothing.
+- `BILLING_AMQP_URL` (optional, secret): the RabbitMQ of the Cloudery. With
+  it, the Scribe follows the plan of each user; without it, every user gets
+  the Scribe (see [Scribe](#scribe)).
 - `ASSISTANTS_URL`, `ASSISTANTS_TOKEN_URL`, `ASSISTANTS_CLIENT_ID`,
   `ASSISTANTS_CLIENT_SECRET`: all four or none, to serve the assistants (see
   [Assistants](#assistants)). Without them, the assistant routes answer 404.
@@ -272,6 +277,36 @@ the `user-activity` exchange, where twake-user-activity forwards it to PostHog.
 - The exchange is declared as a durable topic exchange, as the bridge does, at
   the first publish. The bridge must have started once, or the exchange routes
   to no queue. Readiness does not depend on the broker.
+
+## Scribe
+
+`GET /features` answers `{ "scribe": true | false }` to the user of the OpenID
+token (`Authorization: Bearer` and `x-matrix-server-name`, a 401 otherwise).
+Twake Chat shows the Scribe only when its own `SCRIBE_ENABLED` is on and this
+answer is `true`.
+
+- Without `BILLING_AMQP_URL`, the answer is `true` for every user, and nothing
+  is consumed.
+- With `BILLING_AMQP_URL`, the service reads the `mail` of the user in
+  LDAP, then the plan of that email, else the plan of its domain. A user
+  without a single `mail`, or whose plan and domain are unknown, gets `false`.
+  A directory that fails answers 502.
+- The plans come from the `billing` exchange of the Cloudery, on the quorum
+  queue `twake-chat-side-service.billing`, bound to `subscription.changed`
+  (a user, by `internalEmail`) and `domain.subscription.changed` (an
+  organization, by `domain`). `features.ai.scribe` turns it on, `features`
+  without `ai` turns it off, and a message without `features` changes nothing.
+  Messages are handled one at a time, so an older plan never overwrites a
+  newer one. A message it cannot read goes at once, through the exchange
+  `twake-chat-side-service.dlx`, to `twake-chat-side-service.billing.dlq`.
+- The RabbitMQ user of `BILLING_AMQP_URL` needs to read the `billing`
+  exchange (the service checks it exists, never declares it), and to configure,
+  write and read `twake-chat-side-service.billing*` and
+  `twake-chat-side-service.dlx*`.
+- The service starts even when the broker is down: it answers from the last
+  plans it stored and keeps reconnecting until the broker is back. The plans of the users and
+  organizations that changed before the first start arrive only when the
+  Cloudery publishes them again.
 
 ## Public pages
 

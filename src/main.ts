@@ -7,6 +7,12 @@ import { RateLimit, registerAssistants } from './assistants.ts'
 import { CallRooms } from './call-rooms.ts'
 import { loadConfig } from './config.ts'
 import { Directory } from './directory.ts'
+import {
+  billingClient,
+  consumeBilling,
+  registerFeatures,
+  ScribePlans
+} from './features.ts'
 import { Harness } from './harness.ts'
 import { Homeserver } from './homeserver.ts'
 import { createServer } from './http.ts'
@@ -21,6 +27,7 @@ import { registerSfuGet } from './sfu-get.ts'
 // balancer stops routing here first. Both fit the default 30 s grace period.
 const DRAIN_MS = 5000
 const SHUTDOWN_DEADLINE_MS = 25_000
+const BILLING_CLOSE_MS = 5000
 
 const config = loadConfig()
 const logger = createLogger({
@@ -45,6 +52,8 @@ const sql = connect()
 const probe = connect(1)
 const callRooms = new CallRooms(sql)
 await callRooms.migrate()
+const scribePlans = config.BILLING_AMQP_URL ? new ScribePlans(sql) : null
+await scribePlans?.migrate()
 
 let accepting = false
 const server = createServer({
@@ -115,6 +124,12 @@ registerAssistants(server, {
       : null,
   rateLimit: new RateLimit(config.ASSISTANTS_REQUESTS_PER_MINUTE)
 })
+registerFeatures(server, {
+  serverName: config.MATRIX_SERVER_NAME,
+  openId,
+  directory,
+  plans: scribePlans
+})
 const { PUBLIC_PAGES_URL: publicUrl, CHAT_URL: chatUrl } = config
 if (publicUrl && chatUrl) {
   registerPublicPages(server, {
@@ -127,9 +142,32 @@ if (publicUrl && chatUrl) {
 await server.listen({ host: config.HTTP_HOST, port: config.HTTP_PORT })
 
 accepting = true
+const billing = config.BILLING_AMQP_URL
+  ? billingClient(
+      config.BILLING_AMQP_URL,
+      // Its payloads, emails included, are logged at debug: warnings only
+      logger.child(
+        { consumer: 'billing' },
+        { level: logger.levelVal > 40 ? logger.level : 'warn' }
+      )
+    )
+  : null
+if (billing && scribePlans) {
+  // Not awaited: a broker that is down must not keep the calls from being served
+  consumeBilling(billing, scribePlans).catch((err: unknown) => {
+    logger.error({ err }, 'billing messages not consumed')
+  })
+}
 lifecycle.started(async () => {
   accepting = false
   await delay(DRAIN_MS)
-  await server.close()
-  await Promise.all([sql.end({ timeout: 5 }), probe.end({ timeout: 5 })])
+  try {
+    // Bounded: a broker that does not answer must not eat the shutdown deadline
+    await Promise.race([billing?.close(), delay(BILLING_CLOSE_MS)])
+  } catch (err) {
+    logger.warn({ err }, 'billing client not closed')
+  } finally {
+    await server.close()
+    await Promise.all([sql.end({ timeout: 5 }), probe.end({ timeout: 5 })])
+  }
 })

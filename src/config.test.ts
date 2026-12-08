@@ -61,6 +61,16 @@ describe('loadConfig', () => {
     ).toThrow('LDAP_BIND_PASSWORD: required with LDAP_BIND_DN')
   })
 
+  it('reads the broker of the billing messages, optional', () => {
+    expect(loadConfig(REQUIRED)).not.toHaveProperty('BILLING_AMQP_URL')
+    expect(
+      loadConfig({ ...REQUIRED, BILLING_AMQP_URL: 'amqps://rabbitmq:5671' })
+    ).toMatchObject({ BILLING_AMQP_URL: 'amqps://rabbitmq:5671' })
+    expect(() =>
+      loadConfig({ ...REQUIRED, BILLING_AMQP_URL: 'http://x' })
+    ).toThrow('BILLING_AMQP_URL')
+  })
+
   it('serves the assistants with the whole harness only', () => {
     const harness = {
       ASSISTANTS_URL: 'http://apisix/b2b/agents',
