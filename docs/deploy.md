@@ -251,8 +251,8 @@ To serve them:
 ## Analytics
 
 `POST /analytics/events` takes the batches of events that Twake Chat collects
-(`{ app, version, visit?, events: [{ name, properties, view?, at }] }`, at most 200
-events) and publishes each as a CloudEvent `com.twake.chat.user.active.v1` on
+(`{ app, version, visit?, platform?, events: [{ name, properties, view?, at }] }`, at most 200
+events; `platform` is `web`, `desktop` or `mobile`, `web` when missing or unknown; the precise system goes in the event properties, e.g. `os`) and publishes each as a CloudEvent `com.twake.chat.user.active.v1` on
 the `user-activity` exchange, where twake-user-activity forwards it to PostHog.
 
 - The browser decides on the consent: the service cannot read the account data
