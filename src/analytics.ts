@@ -41,11 +41,15 @@ export interface AnalyticsDeps {
   now?: () => number
 }
 
+const PLATFORMS = ['web', 'desktop', 'mobile'] as const
+
 const body = z.object({
   app: z.string().min(1).max(64),
   version: z.string().min(1).max(64),
   /** The random id of a visit: an invalid one is ignored, never a 400. */
   visit: z.uuidv4().optional().catch(undefined),
+  /** The kind of client: an unknown value is read as `web`, never a 400. */
+  platform: z.enum(PLATFORMS).optional().catch('web'),
   events: z.array(z.unknown()).max(MAX_EVENTS)
 })
 
@@ -85,7 +89,7 @@ const cors = corsFor(
  * published as CloudEvents on the exchange of twake-user-activity, which forwards them
  * to PostHog. The browser decides on the consent: the service cannot read the account
  * data. Answers 202 whatever becomes of the events. The CloudEvent carries the optional
- * `visit` of the body (UUID v4) and the `deployment` (the homeserver) among its properties.
+ * `visit` (UUID v4) and `platform` (default `web`) of the body and the `deployment` (the homeserver) among its properties.
  */
 export function registerAnalytics(app: HttpServer, deps: AnalyticsDeps): void {
   let pending = 0
@@ -175,7 +179,7 @@ export function registerAnalytics(app: HttpServer, deps: AnalyticsDeps): void {
               ...(parsed.data.visit && { visit: parsed.data.visit }),
               category: 'foreground',
               action: event.name,
-              platform: 'web',
+              platform: parsed.data.platform ?? 'web',
               properties: {
                 ...scalars(event.properties),
                 ...(event.view && { view: event.view }),
