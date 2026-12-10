@@ -473,6 +473,3 @@ In `homeserver.yaml`:
 report_stats: true
 report_stats_endpoint: https://<side service>/analytics/server-stats/<token>
 ```
-
-The body of `POST /analytics/events` also takes an optional `platform`
-(`web`, `desktop` or `mobile`); any other value is read as `web`.
